@@ -13,12 +13,14 @@ canvas{display:block}
 button{font:inherit;font-weight:700;padding:12px 24px;border:0;border-radius:4px;background:#ffd23f;color:#1d2730;cursor:pointer}
 select{font:inherit;padding:8px}
 input{width:min(520px,90vw);padding:8px;font:inherit}
+#placar{position:fixed;top:70px;left:50%;transform:translateX(-50%);background:#1d2730ee;padding:14px 20px;border-radius:4px;white-space:pre;line-height:1.7;pointer-events:none}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <div id="hud"></div>
 <div id="mira">+</div>
+<div id="placar" hidden></div>
 <div id="menu">
   <h1>Pega-bandeira</h1>
   <p id="status">Crie uma sala e mande o link para os amigos.</p>
@@ -26,7 +28,7 @@ input{width:min(520px,90vw);padding:8px;font:inherit}
   <input id="link" readonly hidden>
   <button id="criar">Criar sala</button>
   <button id="jogar" hidden>Entrar no jogo</button>
-  <p>WASD move, Shift corre, Espaço pula, Ctrl ou C agacha, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.</p>
+  <p>WASD move, Shift corre, Espaço pula, Ctrl ou C agacha, Tab mostra os jogadores, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.</p>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -49,7 +51,7 @@ function caixa(w, h, d, cor, x, y, z, pai = scene) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), new THREE.MeshLambertMaterial({color:cor}));
   m.position.set(x,y,z); pai.add(m); return m;
 }
-caixa(40, 1, 60, 0x6f8a5b, 0, -.5, 0);
+const chao = caixa(40, 1, 60, 0x6f8a5b, 0, -.5, 0);
 BASE.forEach((b,t) => caixa(8, .1, 6, COR[t], b.x, .05, b.z));
 // mapa: [x, z, largura, profundidade]
 const BLOCOS = [[0,0,8,2],[-12,0,3,8],[12,0,3,8],[-7,12,6,2],[7,-12,6,2],[10,17,2,6],[-10,-17,2,6],
@@ -86,7 +88,7 @@ function nascer(p) {
 }
 function entrar(id) {
   const n = [0,0]; Object.values(W.P).forEach(p => n[p.t]++);
-  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0, a:0};
+  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0, a:0, k:0, d:0, n:[1,2,3,4,5,6,7,8].find(n => !Object.values(W.P).some(p => p.n === n))};
   nascer(W.P[id]);
 }
 function soltar(id) {
@@ -95,12 +97,27 @@ function soltar(id) {
 }
 let numTiro = 0, visto = 0;
 const rastros = [];
-function rastro(de, ate) {
+const tela = document.createElement('canvas'); tela.width = 384; tela.height = 256;
+const g2 = tela.getContext('2d');
+g2.fillStyle = '#fff'; g2.fillRect(0,0,384,256);
+[110,85,60,35,12].forEach((raioAlvo,i) => { g2.beginPath(); g2.arc(192,128,raioAlvo,0,7); g2.fillStyle = i%2 ? '#fff' : '#d62828'; g2.fill(); });
+const alvoTeste = new THREE.Mesh(new THREE.PlaneGeometry(3,2), new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(tela)}));
+alvoTeste.position.set(0, 1.5, 20.02); scene.add(alvoTeste);
+let piscaAte = 0;
+const marcas = [];
+function marcar(ponto, normal) {
+  const m = new THREE.Mesh(new THREE.CircleGeometry(.09, 10), new THREE.MeshBasicMaterial({color:0x111111, transparent:true, polygonOffset:true, polygonOffsetFactor:-2}));
+  m.position.copy(ponto).addScaledVector(new THREE.Vector3(...normal), .015);
+  m.lookAt(m.position.clone().add(new THREE.Vector3(...normal)));
+  scene.add(m); marcas.push({m, t:performance.now()});
+}
+function apagar(m) { scene.remove(m); m.geometry.dispose(); m.material.dispose(); }
+function rastro(de, ate, mk) {
   const a = new THREE.Vector3(...de), b = new THREE.Vector3(...ate);
   const m = caixa(.05, .05, .9, 0xffe066, a.x, a.y, a.z);
   m.material = new THREE.MeshBasicMaterial({color:0xffe066});
   m.lookAt(b);
-  rastros.push({m, a, b, d:0, total:a.distanceTo(b)});
+  rastros.push({m, a, b, mk, d:0, total:a.distanceTo(b)});
 }
 function receber(id, m) {
   const p = W.P[id];
@@ -109,22 +126,22 @@ function receber(id, m) {
   if (m.k === 's' && Date.now() - (p.tiro||0) > ARMAS[armaDe(p)].cad * .6) {
     p.tiro = Date.now();
     W.tiros = (W.tiros || []).filter(t => Date.now() - t.q < 400);
-    W.tiros.push({n: ++numTiro, q: Date.now(), de: m.de, ate: m.ate, dono: id});
+    W.tiros.push({n: ++numTiro, q: Date.now(), de: m.de, ate: m.ate, mk: m.mk, dono: id});
     const a = W.P[m.alvo];
     if (W.msg || !a || a === p || (!gg() && a.t === p.t) || a.morto) return;
     a.hp -= ARMAS[armaDe(p)].dano;
     if (a.hp <= 0) {
-      soltar(m.alvo); a.hp = 0; a.morto = Date.now();
+      p.k++; a.d++; soltar(m.alvo); a.hp = 0; a.morto = Date.now();
       if (gg()) {
         if (p.a < ARMAS.length - 1) p.a++;
-        else { W.msg = 'Jogador ' + (Object.keys(W.P).indexOf(id)+1) + ' venceu!'; setTimeout(reiniciar, 5000); }
+        else { W.msg = 'Jogador ' + p.n + ' venceu!'; setTimeout(reiniciar, 5000); }
       }
     }
   }
 }
 function reiniciar() {
   W.S = [0,0]; W.msg = ''; W.F = [0,1].map(novaBandeira);
-  Object.values(W.P).forEach(p => { p.a = 0; nascer(p); });
+  Object.values(W.P).forEach(p => { p.a = p.k = p.d = 0; nascer(p); });
 }
 function regras() {
   for (const [id,p] of Object.entries(W.P)) {
@@ -192,7 +209,12 @@ $('jogar').onclick = async () => {
   rend.domElement.requestPointerLock();
 };
 document.onpointerlockchange = () => { $('menu').hidden = travado(); for (const k in teclas) teclas[k] = false; };
-onkeydown = e => { if (travado()) e.preventDefault(); teclas[e.code] = true; };
+onkeydown = e => { if (travado()) e.preventDefault(); teclas[e.code] = true;
+  if (host && !gg() && teclas.Tab && !e.repeat && /^(Digit|Numpad)[1-8]$/.test(e.code)) {
+    const achado = Object.entries(W.P).find(([,q]) => q.n === +e.code.slice(-1));
+    if (achado) { const [id,q] = achado; soltar(id); q.t = 1 - q.t; nascer(q); }
+  }
+};
 onkeyup = e => { if (travado()) e.preventDefault(); teclas[e.code] = false; };
 onbeforeunload = e => { if (W.P[meuId]) e.preventDefault(); };
 onmousemove = e => {
@@ -231,13 +253,14 @@ function atirar() {
   ultimoTiro = Date.now();
   raio.setFromCamera({x:0,y:0}, cam);
   const inimigos = Object.entries(bonecos).filter(([id,b]) => b.visible && W.P[id] && (gg() || W.P[id].t !== p.t)).map(([,b]) => b);
-  const hit = raio.intersectObjects([...paredes, ...inimigos], true)[0];
+  const hit = raio.intersectObjects([chao, alvoTeste, ...paredes, ...inimigos], true)[0];
   const alvo = hit && hit.object.parent.userData.id;
   const boca = new THREE.Vector3(0, .04, -.25 - arma.cano);
   mao.localToWorld(boca);
   const fim = hit ? hit.point : raio.ray.at(60, new THREE.Vector3());
-  rastro(boca.toArray(), fim.toArray());
-  enviar({k:'s', alvo, de:boca.toArray(), ate:fim.toArray()});
+  const mk = !hit || alvo ? 0 : hit.object === alvoTeste ? 'a' : hit.face.normal.toArray();
+  rastro(boca.toArray(), fim.toArray(), mk);
+  enviar({k:'s', alvo, de:boca.toArray(), ate:fim.toArray(), mk});
   recuo = 1; barulho(arma.tom);
   clarao.position.set(0, .04, -.25 - arma.cano); clarao.visible = true;
   setTimeout(() => clarao.visible = false, 50);
@@ -287,8 +310,9 @@ function quadro(agora) {
   for (const [id,q] of Object.entries(W.P)) {
     if (id === meuId) continue;
     let b = bonecos[id];
+    if (b && b.userData.t !== q.t) { scene.remove(b); b = null; }
     if (!b) {
-      b = bonecos[id] = new THREE.Group(); b.userData.id = id; scene.add(b);
+      b = bonecos[id] = new THREE.Group(); b.userData.id = id; b.userData.t = q.t; scene.add(b);
       caixa(.9, 1.4, .6, COR[q.t], 0, .7, 0, b);
       caixa(.5, .5, .5, 0xf1c9a5, 0, 1.65, 0, b);
       caixa(.15, .15, .8, 0x222222, .35, 1.1, -.5, b);
@@ -302,12 +326,27 @@ function quadro(agora) {
     bandeiras[t].position.set(pos.x, dono ? 1 : 0, pos.z);
     bandeiras[t].visible = !gg() && f.c !== meuId;
   });
-  for (const t of W.tiros || []) if (t.n > visto) { visto = t.n; if (t.dono !== meuId) rastro(t.de, t.ate); }
+  for (const t of W.tiros || []) if (t.n > visto) { visto = t.n; if (t.dono !== meuId) rastro(t.de, t.ate, t.mk); }
   for (let i = rastros.length - 1; i >= 0; i--) {
     const t = rastros[i]; t.d += 120*dt;
-    if (t.d >= t.total) { scene.remove(t.m); t.m.geometry.dispose(); t.m.material.dispose(); rastros.splice(i,1); }
+    if (t.d >= t.total) {
+      if (t.mk === 'a') piscaAte = agora + 120; else if (t.mk) marcar(t.b, t.mk);
+      apagar(t.m); rastros.splice(i,1);
+    }
     else t.m.position.lerpVectors(t.a, t.b, t.d / t.total);
   }
+  for (let i = marcas.length - 1; i >= 0; i--) {
+    const k = marcas[i], idade = (agora - k.t)/1000;
+    k.m.material.opacity = Math.min(1, 6 - idade);
+    if (idade > 6 || marcas.length > 80 && i === 0) { apagar(k.m); marcas.splice(i,1); }
+  }
+  const ferido = agora < piscaAte;
+  alvoTeste.material.color.set(ferido ? 0xff5555 : 0xffffff);
+  alvoTeste.position.x = ferido ? (Math.random()-.5)*.08 : 0;
+  $('placar').hidden = !(p && teclas.Tab);
+  if (p && teclas.Tab) $('placar').textContent = Object.entries(W.P).sort((a,b) => a[1].n - b[1].n)
+    .map(([id,q]) => `${q.n}. Jogador ${q.n}${id === meuId ? ' (você)' : ''} | ${gg() ? 'Gun Game' : NOME[q.t]} | ${q.k} abates | ${q.d} mortes`).join('\n')
+    + (host && !gg() ? '\n\nLíder: com Tab apertado, digite o número para trocar de time.' : '');
   rend.render(scene, cam);
   requestAnimationFrame(quadro);
 }
