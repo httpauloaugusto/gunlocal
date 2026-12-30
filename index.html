@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pega-bandeira</title>
+<style>
+body{margin:0;overflow:hidden;font:16px system-ui,sans-serif;color:#fff;background:#1d2730}
+canvas{display:block}
+#hud{position:fixed;top:10px;left:0;right:0;text-align:center;font-size:22px;font-weight:700;text-shadow:0 1px 3px #000;pointer-events:none}
+#mira{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);font-size:24px;pointer-events:none}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#1d2730ee;text-align:center;padding:16px}
+button{font:inherit;font-weight:700;padding:12px 24px;border:0;border-radius:4px;background:#ffd23f;color:#1d2730;cursor:pointer}
+input{width:min(520px,90vw);padding:8px;font:inherit}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="hud"></div>
+<div id="mira">+</div>
+<div id="menu">
+  <h1>Pega-bandeira</h1>
+  <p id="status">Crie uma sala e mande o link para os amigos.</p>
+  <input id="link" readonly hidden>
+  <button id="criar">Criar sala</button>
+  <button id="jogar" hidden>Entrar no jogo</button>
+  <p>WASD move, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.</p>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const COR = [0x2f8cff, 0xff6b2c], NOME = ['Azul', 'Laranja'];
+const BASE = [{x:0, z:26}, {x:0, z:-26}];
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fc7e8);
+const cam = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, .1, 200);
+cam.rotation.order = 'YXZ';
+const rend = new THREE.WebGLRenderer({antialias:true});
+rend.setSize(innerWidth, innerHeight);
+document.body.prepend(rend.domElement);
+onresize = () => { cam.aspect = innerWidth/innerHeight; cam.updateProjectionMatrix(); rend.setSize(innerWidth, innerHeight); };
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556044, 1));
+
+function caixa(w, h, d, cor, x, y, z, pai = scene) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), new THREE.MeshLambertMaterial({color:cor}));
+  m.position.set(x,y,z); pai.add(m); return m;
+}
+caixa(40, 1, 60, 0x6f8a5b, 0, -.5, 0);
+BASE.forEach((b,t) => caixa(8, .1, 6, COR[t], b.x, .05, b.z));
+// mapa: [x, z, largura, profundidade]
+const BLOCOS = [[0,0,8,2],[-12,0,3,8],[12,0,3,8],[-7,12,6,2],[7,-12,6,2],[10,17,2,6],[-10,-17,2,6],
+  [0,19,8,2],[0,-19,8,2],[0,30.5,42,1],[0,-30.5,42,1],[20.5,0,1,62],[-20.5,0,1,62]];
+const paredes = BLOCOS.map(([x,z,w,d]) => caixa(w, 3, d, 0x8b8f96, x, 1.5, z));
+const bandeiras = COR.map(cor => {
+  const g = new THREE.Group(); scene.add(g);
+  caixa(.15, 3, .15, 0xffffff, 0, 1.5, 0, g);
+  caixa(1.2, .7, .08, cor, .65, 2.6, 0, g);
+  return g;
+});
+
+let peer, host = false, meuId, conn, conns = {};
+let W = {P:{}, F:[], S:[0,0], msg:''};
+const eu = {x:0, z:26, ry:0, rx:0, l:-1}, bonecos = {}, teclas = {};
+const novaBandeira = t => ({c:null, x:BASE[t].x, z:BASE[t].z});
+const emCasa = t => !W.F[t].c && W.F[t].x === BASE[t].x && W.F[t].z === BASE[t].z;
+const perto = (a,b) => Math.hypot(a.x-b.x, a.z-b.z) < 1.8;
+
+// ---------- anfitrião: regras do jogo ----------
+function nascer(p) {
+  Object.assign(p, {x:BASE[p.t].x + Math.random()*6-3, z:BASE[p.t].z, hp:100, morto:0, l:p.l+1});
+}
+function entrar(id) {
+  const n = [0,0]; Object.values(W.P).forEach(p => n[p.t]++);
+  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0};
+  nascer(W.P[id]);
+}
+function soltar(id) {
+  const p = W.P[id];
+  W.F.forEach(f => { if (f.c === id) Object.assign(f, {c:null, x:p.x, z:p.z}); });
+}
+function receber(id, m) {
+  const p = W.P[id];
+  if (!p || p.morto) return;
+  if (m.k === 'p' && m.l === p.l) Object.assign(p, {x:m.x, z:m.z, ry:m.ry});
+  if (m.k === 's' && Date.now() - (p.tiro||0) > 200) {
+    p.tiro = Date.now();
+    const a = W.P[m.alvo];
+    if (!a || a.t === p.t || a.morto) return;
+    a.hp -= 34;
+    if (a.hp <= 0) { soltar(m.alvo); a.hp = 0; a.morto = Date.now(); }
+  }
+}
+function reiniciar() {
+  W.S = [0,0]; W.msg = ''; W.F = [0,1].map(novaBandeira);
+  Object.values(W.P).forEach(nascer);
+}
+function regras() {
+  for (const [id,p] of Object.entries(W.P)) {
+    if (p.morto) { if (Date.now() - p.morto > 3000) nascer(p); continue; }
+    if (W.msg) continue;
+    const ini = 1 - p.t, f = W.F[ini], minha = W.F[p.t];
+    if (!f.c && perto(p,f)) f.c = id;
+    if (!minha.c && !emCasa(p.t) && perto(p,minha)) W.F[p.t] = novaBandeira(p.t);
+    if (f.c === id && emCasa(p.t) && perto(p,BASE[p.t])) {
+      W.F[ini] = novaBandeira(ini);
+      if (++W.S[p.t] >= 3) { W.msg = 'Time ' + NOME[p.t] + ' venceu!'; setTimeout(reiniciar, 5000); }
+    }
+  }
+}
+
+// ---------- rede ----------
+function erro(e) { $('status').textContent = 'Falha na conexão (' + e.type + '). Recarregue a página.'; $('menu').hidden = false; }
+function pronto(texto) { $('status').textContent = texto; $('jogar').hidden = false; }
+
+$('criar').onclick = () => {
+  host = true; $('criar').hidden = true; $('status').textContent = 'Criando sala...';
+  peer = new Peer(); peer.on('error', erro);
+  peer.on('open', id => {
+    meuId = id; W.F = [0,1].map(novaBandeira); entrar(id);
+    $('link').value = location.href.split('#')[0] + '#' + id;
+    $('link').hidden = false; $('link').select();
+    pronto('Copie o link, mande para os amigos e entre no jogo.');
+  });
+  peer.on('connection', c => {
+    c.on('open', () => {
+      if (Object.keys(W.P).length >= 8) return c.close();
+      conns[c.peer] = c; entrar(c.peer);
+    });
+    c.on('data', m => receber(c.peer, m));
+    c.on('close', () => { if (W.P[c.peer]) soltar(c.peer); delete W.P[c.peer]; delete conns[c.peer]; });
+  });
+};
+
+if (location.hash.length > 1) {
+  $('criar').hidden = true; $('status').textContent = 'Conectando à sala...';
+  peer = new Peer(); peer.on('error', erro);
+  peer.on('open', id => {
+    meuId = id; conn = peer.connect(location.hash.slice(1));
+    conn.on('open', () => pronto('Conectado.'));
+    conn.on('data', m => W = m);
+    conn.on('close', () => { $('status').textContent = 'A sala foi encerrada ou está cheia.'; $('menu').hidden = false; });
+  });
+}
+
+const enviar = m => host ? receber(meuId, m) : conn && conn.open && conn.send(m);
+setInterval(() => {
+  const p = W.P[meuId];
+  if (p) enviar({k:'p', x:eu.x, z:eu.z, ry:eu.ry, l:eu.l});
+  if (host && p) { regras(); Object.values(conns).forEach(c => c.send(W)); }
+}, 50);
+
+// ---------- controles ----------
+const travado = () => document.pointerLockElement === rend.domElement;
+$('jogar').onclick = () => rend.domElement.requestPointerLock();
+document.onpointerlockchange = () => { $('menu').hidden = travado(); for (const k in teclas) teclas[k] = false; };
+onkeydown = e => teclas[e.code] = true;
+onkeyup = e => teclas[e.code] = false;
+onmousemove = e => {
+  if (!travado()) return;
+  eu.ry -= e.movementX * .0022;
+  eu.rx = Math.max(-1.4, Math.min(1.4, eu.rx - e.movementY * .0022));
+};
+const raio = new THREE.Raycaster();
+let ultimoTiro = 0;
+onmousedown = () => {
+  const p = W.P[meuId];
+  if (!travado() || !p || p.morto || Date.now() - ultimoTiro < 250) return;
+  ultimoTiro = Date.now();
+  raio.setFromCamera({x:0,y:0}, cam);
+  const inimigos = Object.entries(bonecos).filter(([id,b]) => b.visible && W.P[id] && W.P[id].t !== p.t).map(([,b]) => b);
+  const hit = raio.intersectObjects([...paredes, ...inimigos], true)[0];
+  const alvo = hit && hit.object.parent.userData.id;
+  enviar({k:'s', alvo});
+  $('mira').style.color = alvo ? '#ff3030' : '#ffd23f';
+  setTimeout(() => $('mira').style.color = '#fff', 100);
+};
+
+const bate = (x,z) => BLOCOS.some(([bx,bz,w,d]) => Math.abs(x-bx) < w/2+.5 && Math.abs(z-bz) < d/2+.5);
+
+let antes = performance.now();
+function quadro(agora) {
+  const dt = Math.min((agora - antes)/1000, .05); antes = agora;
+  const p = W.P[meuId];
+  if (p) {
+    if (p.l !== eu.l) Object.assign(eu, {l:p.l, x:p.x, z:p.z, ry:p.t ? Math.PI : 0, rx:0});
+    const fr = (teclas.KeyW?1:0) - (teclas.KeyS?1:0), lado = (teclas.KeyD?1:0) - (teclas.KeyA?1:0);
+    if (!p.morto && (fr || lado)) {
+      const v = 8 * dt / Math.hypot(fr,lado), s = Math.sin(eu.ry), c = Math.cos(eu.ry);
+      const nx = eu.x + (-s*fr + c*lado)*v, nz = eu.z + (-c*fr - s*lado)*v;
+      if (!bate(nx, eu.z)) eu.x = nx;
+      if (!bate(eu.x, nz)) eu.z = nz;
+    }
+    cam.position.set(eu.x, p.morto ? .4 : 1.6, eu.z);
+    cam.rotation.set(eu.rx, eu.ry, 0);
+    const levando = W.F[1-p.t] && W.F[1-p.t].c === meuId;
+    $('hud').textContent = `Azul ${W.S[0]} x ${W.S[1]} Laranja | Você: ${NOME[p.t]} | Vida ${p.hp}` +
+      (levando ? ' | Você está com a bandeira!' : '') + (p.morto ? ' | Voltando...' : '') + (W.msg ? ' | ' + W.msg : '');
+  }
+  for (const [id,q] of Object.entries(W.P)) {
+    if (id === meuId) continue;
+    let b = bonecos[id];
+    if (!b) {
+      b = bonecos[id] = new THREE.Group(); b.userData.id = id; scene.add(b);
+      caixa(.9, 1.4, .6, COR[q.t], 0, .7, 0, b);
+      caixa(.5, .5, .5, 0xf1c9a5, 0, 1.65, 0, b);
+      caixa(.15, .15, .8, 0x222222, .35, 1.1, -.5, b);
+    }
+    b.visible = !q.morto; b.position.set(q.x, 0, q.z); b.rotation.y = q.ry;
+  }
+  for (const id in bonecos) if (!W.P[id]) { scene.remove(bonecos[id]); delete bonecos[id]; }
+  W.F.forEach((f,t) => {
+    const dono = f.c && W.P[f.c];
+    const pos = dono || f;
+    bandeiras[t].position.set(pos.x, dono ? 1 : 0, pos.z);
+    bandeiras[t].visible = f.c !== meuId;
+  });
+  rend.render(scene, cam);
+  requestAnimationFrame(quadro);
+}
+requestAnimationFrame(quadro);
+</script>
+</body>
+</html>
