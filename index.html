@@ -16,6 +16,9 @@ button{font:inherit;font-weight:700;padding:12px 24px;border:0;border-radius:4px
 select{font:inherit;padding:8px}
 input{width:min(520px,90vw);padding:8px;font:inherit}
 #placar{position:fixed;top:70px;left:50%;transform:translateX(-50%);background:#1d2730ee;padding:14px 20px;border-radius:4px;white-space:pre;line-height:1.7;pointer-events:none}
+#dano{position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(transparent 35%,#e01010 110%)}
+#abates{position:fixed;top:50px;right:12px;text-align:right;font-size:15px;font-weight:700;line-height:1.6;text-shadow:0 1px 3px #000;pointer-events:none}
+#aviso{position:fixed;top:30%;left:50%;transform:translateX(-50%);background:#b3261e;padding:10px 18px;border-radius:4px;font-weight:700;pointer-events:none}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -23,16 +26,20 @@ input{width:min(520px,90vw);padding:8px;font:inherit}
 <div id="hud"></div>
 <div id="mira">+</div>
 <div id="placar" hidden></div>
+<div id="dano"></div>
+<div id="abates"></div>
+<div id="aviso" hidden>Sem resposta do anfitrião. Tentando reconectar...</div>
 <div id="menu">
   <h1>Pega-bandeira</h1>
   <p id="status">Crie uma sala e mande o link para os amigos.</p>
   <select id="modo" size="4"><option value="ctf" selected>Pega-bandeira</option><option value="gg">Gun Game</option><option value="tdm">Team Deathmatch</option><option value="ffa">Free-for-all</option></select>
   <label id="metaBox" hidden>Abates para vencer: <input id="meta" type="number" min="1" max="200" value="20" style="width:80px"></label>
   <input id="nome" maxlength="14" placeholder="Seu nome" autocomplete="off" style="width:220px;text-align:center">
+  <label id="armaBox">Arma: <select id="arma"><option value="0">1 - Pistola</option><option value="1">2 - Submetralhadora</option><option value="2" selected>3 - Rifle</option><option value="3">4 - Sniper</option></select></label>
   <input id="link" readonly hidden>
   <button id="criar">Criar sala</button>
   <button id="jogar" hidden>Entrar no jogo</button>
-  <p>WASD move, Shift corre, Espaço pula, C agacha, Tab mostra os jogadores, F tela cheia, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.<br>Team Deathmatch e Free-for-all: vence quem chegar primeiro aos abates escolhidos.</p>
+  <p>WASD move, Shift corre, Espaço pula, C agacha, Tab mostra os jogadores, F tela cheia, 1 a 4 escolhe a arma, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.<br>Nos outros modos, a arma escolhida vale na hora se você ainda não atirou; senão, quando renascer.<br>Team Deathmatch e Free-for-all: vence quem chegar primeiro aos abates escolhidos.</p>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -80,7 +87,7 @@ const ARMAS = [
 const gg = () => W.modo === 'gg';
 const solo = () => W.modo === 'gg' || W.modo === 'ffa'; // todos contra todos
 const porAbates = () => W.modo === 'tdm' || W.modo === 'ffa';
-const armaDe = p => gg() ? p.a : 2;
+const armaDe = p => gg() ? p.a : p.w;
 const PONTOS = [[0,26],[0,-26],[-16,0],[16,0],[-15,23],[15,-23],[15,23],[-15,-23],[0,7],[0,-7]];
 const eu = {y:0, vy:0, ag:false, x:0, z:26, ry:0, rx:0, l:-1}, bonecos = {}, teclas = {};
 const novaBandeira = t => ({c:null, x:BASE[t].x, z:BASE[t].z});
@@ -90,11 +97,11 @@ const perto = (a,b) => Math.hypot(a.x-b.x, a.z-b.z) < 1.8;
 // ---------- anfitrião: regras do jogo ----------
 function nascer(p) {
   const [x,z] = solo() ? PONTOS[Math.random()*PONTOS.length|0] : [BASE[p.t].x + Math.random()*6-3, BASE[p.t].z];
-  Object.assign(p, {x, z, hp:100, morto:0, l:p.l+1, y:0, ag:false});
+  Object.assign(p, {x, z, hp:100, morto:0, l:p.l+1, y:0, ag:false, w:p.quer, atirou:false});
 }
 function entrar(id) {
   const n = [0,0]; Object.values(W.P).forEach(p => n[p.t]++);
-  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0, a:0, k:0, d:0, n:[1,2,3,4,5,6,7,8].find(n => !Object.values(W.P).some(p => p.n === n))};
+  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0, a:0, w:2, quer:2, k:0, d:0, n:[1,2,3,4,5,6,7,8].find(n => !Object.values(W.P).some(p => p.n === n))};
   nascer(W.P[id]);
 }
 const nomeDe = p => p.nome || 'Jogador ' + p.n;
@@ -129,17 +136,19 @@ function rastro(de, ate, mk) {
 function receber(id, m) {
   const p = W.P[id];
   if (p && m.k === 'n') p.nome = String(m.nome || '').trim().slice(0, 14);
+  if (p && m.k === 'w' && ARMAS[m.w]) { p.quer = m.w; if (!p.morto && !p.atirou) p.w = m.w; }
   if (!p || p.morto) return;
   if (m.k === 'p' && m.l === p.l) Object.assign(p, {x:m.x, z:m.z, ry:m.ry, y:m.y, ag:m.ag});
   if (m.k === 's' && Date.now() - (p.tiro||0) > ARMAS[armaDe(p)].cad * .6) {
-    p.tiro = Date.now();
+    p.tiro = Date.now(); p.atirou = true;
     W.tiros = (W.tiros || []).filter(t => Date.now() - t.q < 400);
-    W.tiros.push({n: ++numTiro, q: Date.now(), de: m.de, ate: m.ate, mk: m.mk, dono: id});
+    W.tiros.push({n: ++numTiro, q: Date.now(), de: m.de, ate: m.ate, mk: m.mk, dono: id, arma: armaDe(p)});
     const a = W.P[m.alvo];
     if (W.msg || !a || a === p || (!solo() && a.t === p.t) || a.morto) return;
     a.hp -= ARMAS[armaDe(p)].dano;
     if (a.hp <= 0) {
       p.k++; a.d++; soltar(m.alvo); a.hp = 0; a.morto = Date.now();
+      W.K = [...(W.K || []), {q:Date.now(), por:nomeDe(p), tp:p.t, em:nomeDe(a), te:a.t, arma:ARMAS[armaDe(p)].nome}].slice(-5);
       if (porAbates()) {
         const pontos = W.modo === 'tdm' ? ++W.S[p.t] : p.k;
         if (pontos >= W.meta) { W.msg = (W.modo === 'tdm' ? 'Time ' + NOME[p.t] : nomeDe(p)) + ' venceu!'; setTimeout(reiniciar, 5000); }
@@ -156,6 +165,7 @@ function reiniciar() {
   Object.values(W.P).forEach(p => { p.a = p.k = p.d = 0; nascer(p); });
 }
 function regras() {
+  if (W.K) W.K = W.K.filter(k => Date.now() - k.q < 6000);
   for (const [id,p] of Object.entries(W.P)) {
     if (p.morto) { if (Date.now() - p.morto > 3000) nascer(p); continue; }
     if (W.msg || W.modo !== 'ctf') continue;
@@ -171,6 +181,17 @@ function regras() {
 
 // ---------- rede ----------
 function erro(e) { $('status').textContent = 'Falha na conexão (' + e.type + '). Recarregue a página.'; $('menu').hidden = false; }
+let ouvido = 0, caiu = false; // última mensagem do anfitrião
+function sair(texto) {
+  $('status').textContent = texto; $('jogar').hidden = true; $('menu').hidden = false;
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+function vigiar() {
+  if (host || !ouvido) return;
+  const mudo = Date.now() - ouvido;
+  $('aviso').hidden = caiu || mudo < 3000;
+  if (mudo > 10000 && !caiu) { caiu = true; $('aviso').hidden = true; sair('Conexão com o anfitrião perdida. Se ela não voltar sozinha, peça um link novo.'); }
+}
 function pronto(texto) { $('status').textContent = texto; $('jogar').hidden = false; }
 
 $('criar').onclick = () => {
@@ -198,8 +219,8 @@ if (location.hash.length > 1) {
   peer.on('open', id => {
     meuId = id; conn = peer.connect(location.hash.slice(1));
     conn.on('open', () => { pronto('Conectado.'); enviarNome(); });
-    conn.on('data', m => W = m);
-    conn.on('close', () => { $('status').textContent = 'A sala foi encerrada ou está cheia.'; $('menu').hidden = false; });
+    conn.on('data', m => { W = m; ouvido = Date.now(); if (caiu) { caiu = false; pronto('Conexão recuperada.'); } });
+    conn.on('close', () => { ouvido = 0; $('aviso').hidden = true; sair('A sala foi encerrada ou está cheia.'); });
   });
 }
 
@@ -212,6 +233,7 @@ function enviarNome() {
 }
 $('nome').onchange = enviarNome;
 function tique() {
+  vigiar();
   const p = W.P[meuId];
   if (p) enviar({k:'p', x:eu.x, z:eu.z, y:eu.y, ag:eu.ag, ry:eu.ry, l:eu.l});
   if (host && p) { regras(); Object.values(conns).forEach(c => c.send(W)); }
@@ -225,17 +247,21 @@ try {
 // ---------- controles ----------
 const travado = () => document.pointerLockElement === rend.domElement;
 $('jogar').onclick = () => {
-  $('jogar').blur(); enviarNome();
+  $('jogar').blur(); enviarNome(); escolher(+$('arma').value);
+  som = som || new AudioContext(); som.resume();
   Promise.resolve(rend.domElement.requestPointerLock()).catch(() => {
     $('status').textContent = 'O navegador não liberou o mouse. Espere 2 segundos e clique em "Entrar no jogo" de novo.';
   });
 };
 document.onpointerlockchange = () => { $('menu').hidden = travado(); for (const k in teclas) teclas[k] = false; };
+function escolher(w) { $('arma').value = w; enviar({k:'w', w}); }
+$('arma').onchange = () => escolher(+$('arma').value);
 $('modo').onchange = () => $('metaBox').hidden = !['tdm','ffa'].includes($('modo').value);
 onkeydown = e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.code === 'KeyF' && !e.repeat) // entra ou sai da tela cheia
     Promise.resolve(document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); if (travado()) e.preventDefault(); teclas[e.code] = true;
+  if (travado() && !gg() && !teclas.Tab && !e.repeat && /^(Digit|Numpad)[1-4]$/.test(e.code)) escolher(+e.code.slice(-1) - 1);
   if (host && !solo() && teclas.Tab && !e.repeat && /^(Digit|Numpad)[1-8]$/.test(e.code)) {
     const achado = Object.entries(W.P).find(([,q]) => q.n === +e.code.slice(-1));
     if (achado) { const [id,q] = achado; soltar(id); q.t = 1 - q.t; nascer(q); }
@@ -264,12 +290,14 @@ const modelos = ARMAS.map(a => {
 const clarao = new THREE.Mesh(new THREE.SphereGeometry(.11, 8, 8), new THREE.MeshBasicMaterial({color:0xffe066}));
 clarao.visible = false; mao.add(clarao);
 
-function barulho(tom) {
-  if (!som) return;
+// volume e lado (-1 esquerda, 1 direita) para os tiros dos outros
+function barulho(tom, volume = 1, lado = 0) {
+  if (!som || volume < .02) return;
   const o = som.createOscillator(), v = som.createGain(), t = som.currentTime;
   o.type = 'sawtooth'; o.frequency.setValueAtTime(tom, t); o.frequency.exponentialRampToValueAtTime(40, t+.12);
-  v.gain.setValueAtTime(.15, t); v.gain.exponentialRampToValueAtTime(.001, t+.14);
-  o.connect(v); v.connect(som.destination); o.start(t); o.stop(t+.15);
+  v.gain.setValueAtTime(.15*volume, t); v.gain.exponentialRampToValueAtTime(.001, t+.14);
+  const pan = som.createStereoPanner(); pan.pan.value = lado;
+  o.connect(v); v.connect(pan); pan.connect(som.destination); o.start(t); o.stop(t+.15);
 }
 function atirar() {
   const p = W.P[meuId];
@@ -316,12 +344,46 @@ function etiqueta(b, nome) {
   b.add(e); b.userData.etiqueta = e; b.userData.nome = nome;
 }
 
+function ouvirTiro(t) {
+  const dx = t.de[0] - eu.x, dz = t.de[2] - eu.z, d = Math.hypot(dx, dz);
+  barulho(ARMAS[t.arma].tom, 1 / (1 + d/10), d < 1 ? 0 : .8 * (dx*Math.cos(eu.ry) - dz*Math.sin(eu.ry)) / d);
+}
+// ao nascer em ponto sorteado, olha para o lado com mais espaço livre
+paredes.forEach(m => m.updateMatrixWorld());
+function ladoLivre(x, z) {
+  let melhor = 0, maior = -1;
+  for (let i = 0; i < 16; i++) {
+    const ang = i * Math.PI / 8;
+    const h = new THREE.Raycaster(new THREE.Vector3(x, 1.6, z), new THREE.Vector3(-Math.sin(ang), 0, -Math.cos(ang))).intersectObjects(paredes)[0];
+    const livre = h ? h.distance : 99;
+    if (livre > maior) { maior = livre; melhor = ang; }
+  }
+  return melhor;
+}
+let vidaAntes = 100, listaAntes = '';
+function mostrarAbates() {
+  const lista = W.K || [], chave = lista.map(k => k.q + k.por + k.em).join();
+  if (chave === listaAntes) return;
+  listaAntes = chave;
+  $('abates').replaceChildren(...lista.map(k => {
+    const linha = document.createElement('div');
+    [[k.por, k.tp], [' [' + k.arma + '] ', -1], [k.em, k.te]].forEach(([texto, time]) => {
+      const pedaco = document.createElement('span'); pedaco.textContent = texto;
+      pedaco.style.color = time < 0 || solo() ? '#fff' : ['#7db8ff','#ff9a6b'][time];
+      linha.append(pedaco);
+    });
+    return linha;
+  }));
+}
+
 let antes = performance.now();
 function quadro(agora) {
   const dt = Math.min((agora - antes)/1000, .05); antes = agora;
   const p = W.P[meuId];
   if (p) {
-    if (p.l !== eu.l) Object.assign(eu, {l:p.l, x:p.x, z:p.z, ry:p.t ? Math.PI : 0, rx:0});
+    if (p.l !== eu.l) Object.assign(eu, {l:p.l, x:p.x, z:p.z, ry:solo() ? ladoLivre(p.x, p.z) : p.t ? Math.PI : 0, rx:0});
+    if (p.hp < vidaAntes) { $('dano').animate([{opacity:.9}, {opacity:0}], 450); barulho(70, .8); }
+    vidaAntes = p.hp;
     const fr = (teclas.KeyW?1:0) - (teclas.KeyS?1:0), lado = (teclas.KeyD?1:0) - (teclas.KeyA?1:0);
     if (!p.morto && (fr || lado)) {
       const v = (eu.ag ? 4 : teclas.ShiftLeft || teclas.ShiftRight ? 12 : 8) * dt / Math.hypot(fr,lado), s = Math.sin(eu.ry), c = Math.cos(eu.ry);
@@ -348,8 +410,11 @@ function quadro(agora) {
       : W.modo === 'ffa' ? `Free-for-all | Abates ${p.k}/${W.meta} | Vida ${p.hp}`
       : W.modo === 'tdm' ? `Azul ${W.S[0]} x ${W.S[1]} Laranja | Meta ${W.meta} | Você: ${NOME[p.t]} | Vida ${p.hp}`
       : `Azul ${W.S[0]} x ${W.S[1]} Laranja | Você: ${NOME[p.t]} | Vida ${p.hp}` + (levando ? ' | Você está com a bandeira!' : ''))
+      + (gg() ? '' : ` | ${ARMAS[arma].nome}` + (p.quer !== arma ? ` (depois: ${ARMAS[p.quer].nome})` : ''))
       + (p.morto ? ' | Voltando...' : '') + (W.msg ? ' | ' + W.msg : '');
   }
+  mostrarAbates();
+  $('armaBox').hidden = p ? gg() : $('modo').value === 'gg';
   for (const [id,q] of Object.entries(W.P)) {
     if (id === meuId) continue;
     let b = bonecos[id];
@@ -377,7 +442,7 @@ function quadro(agora) {
     bandeiras[t].position.set(pos.x, dono ? 1 : 0, pos.z);
     bandeiras[t].visible = W.modo === 'ctf' && f.c !== meuId;
   });
-  for (const t of W.tiros || []) if (t.n > visto) { visto = t.n; if (t.dono !== meuId) rastro(t.de, t.ate, t.mk); }
+  for (const t of W.tiros || []) if (t.n > visto) { visto = t.n; if (t.dono !== meuId) { rastro(t.de, t.ate, t.mk); ouvirTiro(t); } }
   for (let i = rastros.length - 1; i >= 0; i--) {
     const t = rastros[i]; t.d += 120*dt;
     if (t.d >= t.total) {
