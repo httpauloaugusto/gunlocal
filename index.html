@@ -11,6 +11,7 @@ canvas{display:block}
 #mira{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);font-size:24px;pointer-events:none}
 #menu{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#1d2730ee;text-align:center;padding:16px}
 button{font:inherit;font-weight:700;padding:12px 24px;border:0;border-radius:4px;background:#ffd23f;color:#1d2730;cursor:pointer}
+select{font:inherit;padding:8px}
 input{width:min(520px,90vw);padding:8px;font:inherit}
 [hidden]{display:none!important}
 </style>
@@ -21,10 +22,11 @@ input{width:min(520px,90vw);padding:8px;font:inherit}
 <div id="menu">
   <h1>Pega-bandeira</h1>
   <p id="status">Crie uma sala e mande o link para os amigos.</p>
+  <select id="modo"><option value="ctf">Pega-bandeira</option><option value="gg">Gun Game</option></select>
   <input id="link" readonly hidden>
   <button id="criar">Criar sala</button>
   <button id="jogar" hidden>Entrar no jogo</button>
-  <p>WASD move, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.</p>
+  <p>WASD move, Shift corre, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.</p>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -61,7 +63,17 @@ const bandeiras = COR.map(cor => {
 });
 
 let peer, host = false, meuId, conn, conns = {};
-let W = {P:{}, F:[], S:[0,0], msg:''};
+let W = {modo:'ctf', P:{}, F:[], S:[0,0], msg:''};
+// cad = intervalo entre tiros (ms)
+const ARMAS = [
+  {nome:'Pistola', dano:34, cad:350, auto:false, cano:.4, tom:420},
+  {nome:'Submetralhadora', dano:20, cad:110, auto:true, cano:.55, tom:300},
+  {nome:'Rifle', dano:34, cad:220, auto:true, cano:.9, tom:200},
+  {nome:'Sniper', dano:100, cad:1100, auto:false, cano:1.3, tom:100}
+];
+const gg = () => W.modo === 'gg';
+const armaDe = p => gg() ? p.a : 2;
+const PONTOS = [[0,26],[0,-26],[-16,0],[16,0],[-15,23],[15,-23],[15,23],[-15,-23],[0,7],[0,-7]];
 const eu = {x:0, z:26, ry:0, rx:0, l:-1}, bonecos = {}, teclas = {};
 const novaBandeira = t => ({c:null, x:BASE[t].x, z:BASE[t].z});
 const emCasa = t => !W.F[t].c && W.F[t].x === BASE[t].x && W.F[t].z === BASE[t].z;
@@ -69,11 +81,12 @@ const perto = (a,b) => Math.hypot(a.x-b.x, a.z-b.z) < 1.8;
 
 // ---------- anfitrião: regras do jogo ----------
 function nascer(p) {
-  Object.assign(p, {x:BASE[p.t].x + Math.random()*6-3, z:BASE[p.t].z, hp:100, morto:0, l:p.l+1});
+  const [x,z] = gg() ? PONTOS[Math.random()*PONTOS.length|0] : [BASE[p.t].x + Math.random()*6-3, BASE[p.t].z];
+  Object.assign(p, {x, z, hp:100, morto:0, l:p.l+1});
 }
 function entrar(id) {
   const n = [0,0]; Object.values(W.P).forEach(p => n[p.t]++);
-  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0};
+  W.P[id] = {t: n[0] <= n[1] ? 0 : 1, ry:0, l:0, a:0};
   nascer(W.P[id]);
 }
 function soltar(id) {
@@ -84,22 +97,28 @@ function receber(id, m) {
   const p = W.P[id];
   if (!p || p.morto) return;
   if (m.k === 'p' && m.l === p.l) Object.assign(p, {x:m.x, z:m.z, ry:m.ry});
-  if (m.k === 's' && Date.now() - (p.tiro||0) > 200) {
+  if (m.k === 's' && Date.now() - (p.tiro||0) > ARMAS[armaDe(p)].cad * .6) {
     p.tiro = Date.now();
     const a = W.P[m.alvo];
-    if (!a || a.t === p.t || a.morto) return;
-    a.hp -= 34;
-    if (a.hp <= 0) { soltar(m.alvo); a.hp = 0; a.morto = Date.now(); }
+    if (W.msg || !a || a === p || (!gg() && a.t === p.t) || a.morto) return;
+    a.hp -= ARMAS[armaDe(p)].dano;
+    if (a.hp <= 0) {
+      soltar(m.alvo); a.hp = 0; a.morto = Date.now();
+      if (gg()) {
+        if (p.a < ARMAS.length - 1) p.a++;
+        else { W.msg = 'Jogador ' + (Object.keys(W.P).indexOf(id)+1) + ' venceu!'; setTimeout(reiniciar, 5000); }
+      }
+    }
   }
 }
 function reiniciar() {
   W.S = [0,0]; W.msg = ''; W.F = [0,1].map(novaBandeira);
-  Object.values(W.P).forEach(nascer);
+  Object.values(W.P).forEach(p => { p.a = 0; nascer(p); });
 }
 function regras() {
   for (const [id,p] of Object.entries(W.P)) {
     if (p.morto) { if (Date.now() - p.morto > 3000) nascer(p); continue; }
-    if (W.msg) continue;
+    if (W.msg || gg()) continue;
     const ini = 1 - p.t, f = W.F[ini], minha = W.F[p.t];
     if (!f.c && perto(p,f)) f.c = id;
     if (!minha.c && !emCasa(p.t) && perto(p,minha)) W.F[p.t] = novaBandeira(p.t);
@@ -118,7 +137,7 @@ $('criar').onclick = () => {
   host = true; $('criar').hidden = true; $('status').textContent = 'Criando sala...';
   peer = new Peer(); peer.on('error', erro);
   peer.on('open', id => {
-    meuId = id; W.F = [0,1].map(novaBandeira); entrar(id);
+    meuId = id; W.modo = $('modo').value; $('modo').hidden = true; W.F = [0,1].map(novaBandeira); entrar(id);
     $('link').value = location.href.split('#')[0] + '#' + id;
     $('link').hidden = false; $('link').select();
     pronto('Copie o link, mande para os amigos e entre no jogo.');
@@ -134,7 +153,7 @@ $('criar').onclick = () => {
 };
 
 if (location.hash.length > 1) {
-  $('criar').hidden = true; $('status').textContent = 'Conectando à sala...';
+  $('criar').hidden = $('modo').hidden = true; $('status').textContent = 'Conectando à sala...';
   peer = new Peer(); peer.on('error', erro);
   peer.on('open', id => {
     meuId = id; conn = peer.connect(location.hash.slice(1));
@@ -163,19 +182,50 @@ onmousemove = e => {
   eu.rx = Math.max(-1.4, Math.min(1.4, eu.rx - e.movementY * .0022));
 };
 const raio = new THREE.Raycaster();
-let ultimoTiro = 0;
-onmousedown = () => {
+let ultimoTiro = 0, gatilho = false, recuo = 0, som;
+scene.add(cam);
+const mao = new THREE.Group(); mao.scale.setScalar(.5); cam.add(mao);
+const modelos = ARMAS.map(a => {
+  const g = new THREE.Group(); mao.add(g);
+  caixa(.12, .16, .45, 0x33363d, 0, 0, 0, g);
+  caixa(.06, .06, a.cano, 0x15161a, 0, .04, -.2 - a.cano/2, g);
+  caixa(.09, .25, .12, 0x5a4030, 0, -.18, .12, g);
+  caixa(.14, .14, .2, 0xf1c9a5, 0, -.2, .15, g);
+  if (a.nome === 'Sniper') caixa(.07, .09, .35, 0x111111, 0, .15, -.05, g);
+  return g;
+});
+const clarao = new THREE.Mesh(new THREE.SphereGeometry(.11, 8, 8), new THREE.MeshBasicMaterial({color:0xffe066}));
+clarao.visible = false; mao.add(clarao);
+
+function barulho(tom) {
+  if (!som) return;
+  const o = som.createOscillator(), v = som.createGain(), t = som.currentTime;
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(tom, t); o.frequency.exponentialRampToValueAtTime(40, t+.12);
+  v.gain.setValueAtTime(.15, t); v.gain.exponentialRampToValueAtTime(.001, t+.14);
+  o.connect(v); v.connect(som.destination); o.start(t); o.stop(t+.15);
+}
+function atirar() {
   const p = W.P[meuId];
-  if (!travado() || !p || p.morto || Date.now() - ultimoTiro < 250) return;
+  if (!travado() || !p || p.morto || W.msg) return;
+  const arma = ARMAS[armaDe(p)];
+  if (Date.now() - ultimoTiro < arma.cad) return;
   ultimoTiro = Date.now();
   raio.setFromCamera({x:0,y:0}, cam);
-  const inimigos = Object.entries(bonecos).filter(([id,b]) => b.visible && W.P[id] && W.P[id].t !== p.t).map(([,b]) => b);
+  const inimigos = Object.entries(bonecos).filter(([id,b]) => b.visible && W.P[id] && (gg() || W.P[id].t !== p.t)).map(([,b]) => b);
   const hit = raio.intersectObjects([...paredes, ...inimigos], true)[0];
   const alvo = hit && hit.object.parent.userData.id;
   enviar({k:'s', alvo});
-  $('mira').style.color = alvo ? '#ff3030' : '#ffd23f';
-  setTimeout(() => $('mira').style.color = '#fff', 100);
+  recuo = 1; barulho(arma.tom);
+  clarao.position.set(0, .04, -.25 - arma.cano); clarao.visible = true;
+  setTimeout(() => clarao.visible = false, 50);
+  if (alvo) { $('mira').style.color = '#ff3030'; setTimeout(() => $('mira').style.color = '#fff', 100); }
+}
+onmousedown = e => {
+  if (e.button || !travado()) return;
+  som = som || new AudioContext();
+  gatilho = true; atirar();
 };
+onmouseup = () => gatilho = false;
 
 const bate = (x,z) => BLOCOS.some(([bx,bz,w,d]) => Math.abs(x-bx) < w/2+.5 && Math.abs(z-bz) < d/2+.5);
 
@@ -187,16 +237,25 @@ function quadro(agora) {
     if (p.l !== eu.l) Object.assign(eu, {l:p.l, x:p.x, z:p.z, ry:p.t ? Math.PI : 0, rx:0});
     const fr = (teclas.KeyW?1:0) - (teclas.KeyS?1:0), lado = (teclas.KeyD?1:0) - (teclas.KeyA?1:0);
     if (!p.morto && (fr || lado)) {
-      const v = 8 * dt / Math.hypot(fr,lado), s = Math.sin(eu.ry), c = Math.cos(eu.ry);
+      const v = (teclas.ShiftLeft || teclas.ShiftRight ? 12 : 8) * dt / Math.hypot(fr,lado), s = Math.sin(eu.ry), c = Math.cos(eu.ry);
       const nx = eu.x + (-s*fr + c*lado)*v, nz = eu.z + (-c*fr - s*lado)*v;
       if (!bate(nx, eu.z)) eu.x = nx;
       if (!bate(eu.x, nz)) eu.z = nz;
     }
     cam.position.set(eu.x, p.morto ? .4 : 1.6, eu.z);
     cam.rotation.set(eu.rx, eu.ry, 0);
+    const arma = armaDe(p);
+    if (gatilho && travado() && ARMAS[arma].auto) atirar();
+    recuo = Math.max(0, recuo - dt*8);
+    modelos.forEach((m,i) => m.visible = i === arma);
+    mao.visible = !p.morto;
+    mao.position.set(.18, -.16, -.3 + recuo*.06);
+    mao.rotation.x = recuo*.12;
     const levando = W.F[1-p.t] && W.F[1-p.t].c === meuId;
-    $('hud').textContent = `Azul ${W.S[0]} x ${W.S[1]} Laranja | Você: ${NOME[p.t]} | Vida ${p.hp}` +
-      (levando ? ' | Você está com a bandeira!' : '') + (p.morto ? ' | Voltando...' : '') + (W.msg ? ' | ' + W.msg : '');
+    $('hud').textContent = (gg()
+      ? `Gun Game | Arma ${arma+1}/${ARMAS.length}: ${ARMAS[arma].nome} | Vida ${p.hp}`
+      : `Azul ${W.S[0]} x ${W.S[1]} Laranja | Você: ${NOME[p.t]} | Vida ${p.hp}` + (levando ? ' | Você está com a bandeira!' : ''))
+      + (p.morto ? ' | Voltando...' : '') + (W.msg ? ' | ' + W.msg : '');
   }
   for (const [id,q] of Object.entries(W.P)) {
     if (id === meuId) continue;
@@ -214,7 +273,7 @@ function quadro(agora) {
     const dono = f.c && W.P[f.c];
     const pos = dono || f;
     bandeiras[t].position.set(pos.x, dono ? 1 : 0, pos.z);
-    bandeiras[t].visible = f.c !== meuId;
+    bandeiras[t].visible = !gg() && f.c !== meuId;
   });
   rend.render(scene, cam);
   requestAnimationFrame(quadro);
