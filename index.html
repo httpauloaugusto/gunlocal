@@ -26,7 +26,7 @@ input{width:min(520px,90vw);padding:8px;font:inherit}
   <input id="link" readonly hidden>
   <button id="criar">Criar sala</button>
   <button id="jogar" hidden>Entrar no jogo</button>
-  <p>WASD move, Shift corre, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.</p>
+  <p>WASD move, Shift corre, Espaço pula, Ctrl ou C agacha, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.</p>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -74,7 +74,7 @@ const ARMAS = [
 const gg = () => W.modo === 'gg';
 const armaDe = p => gg() ? p.a : 2;
 const PONTOS = [[0,26],[0,-26],[-16,0],[16,0],[-15,23],[15,-23],[15,23],[-15,-23],[0,7],[0,-7]];
-const eu = {x:0, z:26, ry:0, rx:0, l:-1}, bonecos = {}, teclas = {};
+const eu = {y:0, vy:0, ag:false, x:0, z:26, ry:0, rx:0, l:-1}, bonecos = {}, teclas = {};
 const novaBandeira = t => ({c:null, x:BASE[t].x, z:BASE[t].z});
 const emCasa = t => !W.F[t].c && W.F[t].x === BASE[t].x && W.F[t].z === BASE[t].z;
 const perto = (a,b) => Math.hypot(a.x-b.x, a.z-b.z) < 1.8;
@@ -82,7 +82,7 @@ const perto = (a,b) => Math.hypot(a.x-b.x, a.z-b.z) < 1.8;
 // ---------- anfitrião: regras do jogo ----------
 function nascer(p) {
   const [x,z] = gg() ? PONTOS[Math.random()*PONTOS.length|0] : [BASE[p.t].x + Math.random()*6-3, BASE[p.t].z];
-  Object.assign(p, {x, z, hp:100, morto:0, l:p.l+1});
+  Object.assign(p, {x, z, hp:100, morto:0, l:p.l+1, y:0, ag:false});
 }
 function entrar(id) {
   const n = [0,0]; Object.values(W.P).forEach(p => n[p.t]++);
@@ -93,12 +93,23 @@ function soltar(id) {
   const p = W.P[id];
   W.F.forEach(f => { if (f.c === id) Object.assign(f, {c:null, x:p.x, z:p.z}); });
 }
+let numTiro = 0, visto = 0;
+const rastros = [];
+function rastro(de, ate) {
+  const a = new THREE.Vector3(...de), b = new THREE.Vector3(...ate);
+  const m = caixa(.05, .05, .9, 0xffe066, a.x, a.y, a.z);
+  m.material = new THREE.MeshBasicMaterial({color:0xffe066});
+  m.lookAt(b);
+  rastros.push({m, a, b, d:0, total:a.distanceTo(b)});
+}
 function receber(id, m) {
   const p = W.P[id];
   if (!p || p.morto) return;
-  if (m.k === 'p' && m.l === p.l) Object.assign(p, {x:m.x, z:m.z, ry:m.ry});
+  if (m.k === 'p' && m.l === p.l) Object.assign(p, {x:m.x, z:m.z, ry:m.ry, y:m.y, ag:m.ag});
   if (m.k === 's' && Date.now() - (p.tiro||0) > ARMAS[armaDe(p)].cad * .6) {
     p.tiro = Date.now();
+    W.tiros = (W.tiros || []).filter(t => Date.now() - t.q < 400);
+    W.tiros.push({n: ++numTiro, q: Date.now(), de: m.de, ate: m.ate, dono: id});
     const a = W.P[m.alvo];
     if (W.msg || !a || a === p || (!gg() && a.t === p.t) || a.morto) return;
     a.hp -= ARMAS[armaDe(p)].dano;
@@ -166,16 +177,24 @@ if (location.hash.length > 1) {
 const enviar = m => host ? receber(meuId, m) : conn && conn.open && conn.send(m);
 setInterval(() => {
   const p = W.P[meuId];
-  if (p) enviar({k:'p', x:eu.x, z:eu.z, ry:eu.ry, l:eu.l});
+  if (p) enviar({k:'p', x:eu.x, z:eu.z, y:eu.y, ag:eu.ag, ry:eu.ry, l:eu.l});
   if (host && p) { regras(); Object.values(conns).forEach(c => c.send(W)); }
 }, 50);
 
 // ---------- controles ----------
 const travado = () => document.pointerLockElement === rend.domElement;
-$('jogar').onclick = () => rend.domElement.requestPointerLock();
+$('jogar').onclick = async () => {
+  $('jogar').blur();
+  try {
+    await document.documentElement.requestFullscreen();
+    if (navigator.keyboard && navigator.keyboard.lock) await navigator.keyboard.lock(['KeyW','KeyA','KeyS','KeyD']);
+  } catch (e) {}
+  rend.domElement.requestPointerLock();
+};
 document.onpointerlockchange = () => { $('menu').hidden = travado(); for (const k in teclas) teclas[k] = false; };
-onkeydown = e => teclas[e.code] = true;
-onkeyup = e => teclas[e.code] = false;
+onkeydown = e => { if (travado()) e.preventDefault(); teclas[e.code] = true; };
+onkeyup = e => { if (travado()) e.preventDefault(); teclas[e.code] = false; };
+onbeforeunload = e => { if (W.P[meuId]) e.preventDefault(); };
 onmousemove = e => {
   if (!travado()) return;
   eu.ry -= e.movementX * .0022;
@@ -214,7 +233,11 @@ function atirar() {
   const inimigos = Object.entries(bonecos).filter(([id,b]) => b.visible && W.P[id] && (gg() || W.P[id].t !== p.t)).map(([,b]) => b);
   const hit = raio.intersectObjects([...paredes, ...inimigos], true)[0];
   const alvo = hit && hit.object.parent.userData.id;
-  enviar({k:'s', alvo});
+  const boca = new THREE.Vector3(0, .04, -.25 - arma.cano);
+  mao.localToWorld(boca);
+  const fim = hit ? hit.point : raio.ray.at(60, new THREE.Vector3());
+  rastro(boca.toArray(), fim.toArray());
+  enviar({k:'s', alvo, de:boca.toArray(), ate:fim.toArray()});
   recuo = 1; barulho(arma.tom);
   clarao.position.set(0, .04, -.25 - arma.cano); clarao.visible = true;
   setTimeout(() => clarao.visible = false, 50);
@@ -237,12 +260,16 @@ function quadro(agora) {
     if (p.l !== eu.l) Object.assign(eu, {l:p.l, x:p.x, z:p.z, ry:p.t ? Math.PI : 0, rx:0});
     const fr = (teclas.KeyW?1:0) - (teclas.KeyS?1:0), lado = (teclas.KeyD?1:0) - (teclas.KeyA?1:0);
     if (!p.morto && (fr || lado)) {
-      const v = (teclas.ShiftLeft || teclas.ShiftRight ? 12 : 8) * dt / Math.hypot(fr,lado), s = Math.sin(eu.ry), c = Math.cos(eu.ry);
+      const v = (eu.ag ? 4 : teclas.ShiftLeft || teclas.ShiftRight ? 12 : 8) * dt / Math.hypot(fr,lado), s = Math.sin(eu.ry), c = Math.cos(eu.ry);
       const nx = eu.x + (-s*fr + c*lado)*v, nz = eu.z + (-c*fr - s*lado)*v;
       if (!bate(nx, eu.z)) eu.x = nx;
       if (!bate(eu.x, nz)) eu.z = nz;
     }
-    cam.position.set(eu.x, p.morto ? .4 : 1.6, eu.z);
+    eu.ag = !!(teclas.ControlLeft || teclas.ControlRight || teclas.KeyC);
+    if (teclas.Space && eu.y === 0 && !p.morto) eu.vy = 7;
+    eu.vy -= 20*dt; eu.y = Math.max(0, eu.y + eu.vy*dt);
+    if (eu.y === 0) eu.vy = 0;
+    cam.position.set(eu.x, p.morto ? .4 : eu.y + (eu.ag ? 1 : 1.6), eu.z);
     cam.rotation.set(eu.rx, eu.ry, 0);
     const arma = armaDe(p);
     if (gatilho && travado() && ARMAS[arma].auto) atirar();
@@ -266,7 +293,7 @@ function quadro(agora) {
       caixa(.5, .5, .5, 0xf1c9a5, 0, 1.65, 0, b);
       caixa(.15, .15, .8, 0x222222, .35, 1.1, -.5, b);
     }
-    b.visible = !q.morto; b.position.set(q.x, 0, q.z); b.rotation.y = q.ry;
+    b.visible = !q.morto; b.position.set(q.x, q.y || 0, q.z); b.scale.y = q.ag ? .65 : 1; b.rotation.y = q.ry;
   }
   for (const id in bonecos) if (!W.P[id]) { scene.remove(bonecos[id]); delete bonecos[id]; }
   W.F.forEach((f,t) => {
@@ -275,6 +302,12 @@ function quadro(agora) {
     bandeiras[t].position.set(pos.x, dono ? 1 : 0, pos.z);
     bandeiras[t].visible = !gg() && f.c !== meuId;
   });
+  for (const t of W.tiros || []) if (t.n > visto) { visto = t.n; if (t.dono !== meuId) rastro(t.de, t.ate); }
+  for (let i = rastros.length - 1; i >= 0; i--) {
+    const t = rastros[i]; t.d += 120*dt;
+    if (t.d >= t.total) { scene.remove(t.m); t.m.geometry.dispose(); t.m.material.dispose(); rastros.splice(i,1); }
+    else t.m.position.lerpVectors(t.a, t.b, t.d / t.total);
+  }
   rend.render(scene, cam);
   requestAnimationFrame(quadro);
 }
