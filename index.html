@@ -9,7 +9,9 @@ body{margin:0;overflow:hidden;font:16px system-ui,sans-serif;color:#fff;backgrou
 canvas{display:block}
 #hud{position:fixed;top:10px;left:0;right:0;text-align:center;font-size:22px;font-weight:700;text-shadow:0 1px 3px #000;pointer-events:none}
 #mira{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);font-size:24px;pointer-events:none}
-#menu{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#1d2730ee;text-align:center;padding:16px}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:safe center;overflow-y:auto;box-sizing:border-box;background:#1d2730ee;text-align:center;padding:16px}
+#menu>*{flex-shrink:0;margin:0}
+#modo{min-width:220px;overflow:hidden}
 button{font:inherit;font-weight:700;padding:12px 24px;border:0;border-radius:4px;background:#ffd23f;color:#1d2730;cursor:pointer}
 select{font:inherit;padding:8px}
 input{width:min(520px,90vw);padding:8px;font:inherit}
@@ -24,13 +26,13 @@ input{width:min(520px,90vw);padding:8px;font:inherit}
 <div id="menu">
   <h1>Pega-bandeira</h1>
   <p id="status">Crie uma sala e mande o link para os amigos.</p>
-  <select id="modo"><option value="ctf">Pega-bandeira</option><option value="gg">Gun Game</option><option value="tdm">Team Deathmatch</option><option value="ffa">Free-for-all</option></select>
+  <select id="modo" size="4"><option value="ctf" selected>Pega-bandeira</option><option value="gg">Gun Game</option><option value="tdm">Team Deathmatch</option><option value="ffa">Free-for-all</option></select>
   <label id="metaBox" hidden>Abates para vencer: <input id="meta" type="number" min="1" max="200" value="20" style="width:80px"></label>
   <input id="nome" maxlength="14" placeholder="Seu nome" autocomplete="off" style="width:220px;text-align:center">
   <input id="link" readonly hidden>
   <button id="criar">Criar sala</button>
   <button id="jogar" hidden>Entrar no jogo</button>
-  <p>WASD move, Shift corre, Espaço pula, C agacha, Tab mostra os jogadores, F12 tela cheia, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.<br>Team Deathmatch e Free-for-all: vence quem chegar primeiro aos abates escolhidos.</p>
+  <p>WASD move, Shift corre, Espaço pula, C agacha, Tab mostra os jogadores, F tela cheia, mouse mira, clique atira. Esc abre este menu.<br>Leve a bandeira inimiga até a sua base. 3 capturas vencem.<br>Gun Game: todos contra todos, cada abate troca a arma.<br>Team Deathmatch e Free-for-all: vence quem chegar primeiro aos abates escolhidos.</p>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -231,12 +233,9 @@ $('jogar').onclick = () => {
 document.onpointerlockchange = () => { $('menu').hidden = travado(); for (const k in teclas) teclas[k] = false; };
 $('modo').onchange = () => $('metaBox').hidden = !['tdm','ffa'].includes($('modo').value);
 onkeydown = e => {
-  if (e.code === 'F12') { // entra ou sai da tela cheia
-    e.preventDefault();
-    if (!e.repeat) Promise.resolve(document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
-    return;
-  }
-  if (e.target.tagName === 'INPUT') return; if (travado()) e.preventDefault(); teclas[e.code] = true;
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'KeyF' && !e.repeat) // entra ou sai da tela cheia
+    Promise.resolve(document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); if (travado()) e.preventDefault(); teclas[e.code] = true;
   if (host && !solo() && teclas.Tab && !e.repeat && /^(Digit|Numpad)[1-8]$/.test(e.code)) {
     const achado = Object.entries(W.P).find(([,q]) => q.n === +e.code.slice(-1));
     if (achado) { const [id,q] = achado; soltar(id); q.t = 1 - q.t; nascer(q); }
