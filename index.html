@@ -202,13 +202,9 @@ setInterval(() => {
 const travado = () => document.pointerLockElement === rend.domElement;
 $('jogar').onclick = () => {
   $('jogar').blur();
-  // o mouse precisa ser travado primeiro, ainda dentro do clique
   Promise.resolve(rend.domElement.requestPointerLock()).catch(() => {
-    $('status').textContent = 'O navegador não liberou o mouse. Clique em "Entrar no jogo" de novo.';
+    $('status').textContent = 'O navegador não liberou o mouse. Espere 2 segundos e clique em "Entrar no jogo" de novo.';
   });
-  Promise.resolve(document.documentElement.requestFullscreen && document.documentElement.requestFullscreen())
-    .then(() => navigator.keyboard && navigator.keyboard.lock && navigator.keyboard.lock(['KeyW','KeyA','KeyS','KeyD']))
-    .catch(() => {});
 };
 document.onpointerlockchange = () => { $('menu').hidden = travado(); for (const k in teclas) teclas[k] = false; };
 onkeydown = e => { if (travado()) e.preventDefault(); teclas[e.code] = true;
